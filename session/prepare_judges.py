@@ -10,7 +10,8 @@ import wave
 from evaluation_common import load_evaluation_manifest, write_new_json
 from export_replies import load
 from extract_acoustics import ACTIVITY_DBFS, FRAME_S, MIN_PAUSE_S, PITCH_FLOOR_HZ
-from prosody_evidence import PROSODY_EVIDENCE_VERSION, PROSODY_RUBRICS, compress_track, prosody_evidence, slice_track
+from prosody_evidence import (PROSODY_EVIDENCE_VERSION, PROSODY_RUBRICS, compact_prosody_context, compress_track,
+                              prosody_evidence, slice_track)
 from scenario import validate_scenario
 
 
@@ -111,13 +112,14 @@ def transition_local_pace(boundary, left, right):
         ('left_tail', left, start, boundary['left_end_s'], slice(-3, None)),
         ('right_head', right, boundary['right_start_s'], end, slice(3)),
     ):
-        syllables = [row for row in features.get('syllables', []) if low <= row['start_s'] < row['end_s'] <= high][edge]
+        label = 'word' if features.get('words') else 'syllable'
+        syllables = [row for row in features.get(f'{label}s', []) if low <= row['start_s'] < row['end_s'] <= high][edge]
         if len(syllables) < 2:
             continue
         durations = [row['end_s'] - row['start_s'] for row in syllables]
         pace[side] = {'window_s': [syllables[0]['start_s'], syllables[-1]['end_s']],
-                      'syllable_count': len(syllables), 'median_syllable_s': round(median(durations), 4),
-                      'syllables_per_aligned_speech_s': round(len(syllables) / sum(durations), 2)}
+                      f'{label}_count': len(syllables), f'median_{label}_s': round(median(durations), 4),
+                      f'{label}s_per_aligned_speech_s': round(len(syllables) / sum(durations), 2)}
     return pace
 
 
@@ -168,13 +170,13 @@ def quality_tasks(replies, acoustics, paths):
                        'previous_sentence': units[i - 1]['text'] if i else None,
                        'next_sentence': units[i + 1]['text'] if i + 1 < len(units) else None,
                        'alignment': {'method': unit['boundary_method'],
-                                     'word_or_syllable_alignment_available': bool(measured.get('syllable_count'))},
+                                     'word_or_syllable_alignment_available': bool(measured.get('syllable_count') or measured.get('word_count'))},
                        'prosody_evidence_version': PROSODY_EVIDENCE_VERSION,
                        'feature_parameters': {'activity_threshold_dbfs': ACTIVITY_DBFS,
                                               'minimum_detected_pause_s': MIN_PAUSE_S},
                        'acoustic_features': measured,
                        **prosody_evidence(evidence['track'], start, end, measured)}
-            tasks.append(task('prosody', f'{reply_id}/{unit["id"]}', context,
+            tasks.append(task('prosody', f'{reply_id}/{unit["id"]}', compact_prosody_context(context),
                               [audio_ref(reply_id, paths[reply_id], start, end)]))
         for boundary in evidence['boundaries']:
             left, right = by_id[boundary['left_unit_id']], by_id[boundary['right_unit_id']]

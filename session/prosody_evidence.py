@@ -24,13 +24,15 @@ PROSODY_RUBRICS = {
 PROSODY_FEATURE_ENUM_TEXT = '''feature 必须严格从以下完整路径枚举中择一填写，不得自造路径或省略前缀：
 - 轨迹类：frame_tracks.pitch_hz、frame_tracks.rms_dbfs
 - 局部摘要类：local_acoustics.windows、local_acoustics.pause_intervals、local_acoustics.ending_f0
-- 整句统计类：acoustic_features.duration_s、acoustic_features.activity_s、acoustic_features.pause_count、acoustic_features.pauses_s、acoustic_features.pause_duration_s、acoustic_features.pause_ratio、acoustic_features.f0_hz、acoustic_features.rms_dbfs、acoustic_features.orthographic_unit_count、acoustic_features.orthographic_units_per_s、acoustic_features.orthographic_units_per_active_s（仅当输入存在对应音节对齐字段时，方可使用 acoustic_features.syllables、acoustic_features.syllable_count、acoustic_features.syllable_durations_s、acoustic_features.syllable_duration_cv、acoustic_features.syllables_per_s、acoustic_features.syllables_per_aligned_speech_s、acoustic_features.initial_syllable_s、acoustic_features.final_syllable_s、acoustic_features.final_to_previous_median_duration_ratio、acoustic_features.syllable_acoustics）
+- 整句统计类：acoustic_features.duration_s、acoustic_features.activity_s、acoustic_features.pause_count、acoustic_features.pauses_s、acoustic_features.pause_duration_s、acoustic_features.pause_ratio、acoustic_features.f0_hz、acoustic_features.rms_dbfs、acoustic_features.orthographic_unit_count、acoustic_features.orthographic_units_per_s、acoustic_features.orthographic_units_per_active_s
+- 音节对齐类（按实际提供的字段引用）：acoustic_features.syllable_acoustics、acoustic_features.syllable_count、acoustic_features.syllable_durations_s、acoustic_features.syllable_duration_cv、acoustic_features.syllables_per_s、acoustic_features.syllables_per_aligned_speech_s、acoustic_features.initial_syllable_s、acoustic_features.final_syllable_s、acoustic_features.final_to_previous_median_duration_ratio。逐音节声学条目已包含文本和时间边界；只有时间边界可用时可引用 acoustic_features.syllables。
+- 英语词级对齐类（按实际提供的字段引用）：acoustic_features.word_acoustics、acoustic_features.word_count、acoustic_features.word_durations_s、acoustic_features.word_duration_cv、acoustic_features.words_per_s、acoustic_features.words_per_aligned_speech_s、acoustic_features.initial_word_s、acoustic_features.final_word_s。窗口中的 aligned_words_per_s 是词每秒。
 注意：ending_f0 和 pause_intervals 属于 local_acoustics，必须写作 local_acoustics.ending_f0 或 local_acoustics.pause_intervals，不可写作 ending_f0、contours.ending_f0 或 acoustic_features.pause_intervals；不可只写 acoustic_features。'''
 
 PROSODY_BASE_GUIDANCE = f'''仅评价目标句句内韵律，结合句型、语义、普通话声调和自然的强调或情绪表达。
 每维先听辨现象，再引用局部声学数据，说明听感与特征是否相互支持及对语义或流畅度的影响。
 frame_tracks 保存压缩后的局部序列，第 i 个值（从 0 开始）的时间为 first_center_s + i × hop_s；pitch_hz 中 null 表示无可用 F0。
-local_acoustics.windows 按短窗列出 F0、RMS 活动；若 alignment.word_or_syllable_alignment_available 为 true，请重点比较相邻窗的 aligned_syllables_per_s 以及 acoustic_features.syllable_acoustics / syllable_duration_cv，定位局部突然加速、拖长或节奏失衡；若为 false，音节时长与逐词边界留为未知。
+local_acoustics.windows 按短窗列出 F0、RMS 活动。对齐可用时比较相邻窗的 aligned_syllables_per_s 或 aligned_words_per_s，并用对应的音节或词时长核对局部快慢。英语词长受词内音节数量影响，结合发音内容和试听判断。对齐缺失时，精确词界和音节时长留为未知。
 对 local_acoustics.pause_intervals 逐条核对是否落在语义边界；用 local_acoustics.ending_f0 的起点、峰值和终点核对句末走势（先升后降时保留两段走势）。
 同一现象主要在最相关的维度计分，若影响另一维度须解释独立影响。高分也须提供正向声学证据。
 {PROSODY_FEATURE_ENUM_TEXT}'''
@@ -44,6 +46,19 @@ PROSODY_SCORE_ANCHORS = '''本任务按以下句内锚点评分。先核查局�
 - 对任何确认的可听问题，在最相关维度降分，并在 problem_spans 给出时间段、可辨词语和具体问题。理由同时说明邻近对照、听到的影响及相关证据。对同一维度给 5 分时，理由不得同时确认该维有缺陷。语句可听清本身不能证明韵律自然。对齐或听感不足以支撑判断时标记证据不足，不凭单一指标判异常。'''
 
 PROSODY_GUIDANCE = PROSODY_BASE_GUIDANCE + '\n\n' + PROSODY_SCORE_ANCHORS
+
+
+def compact_prosody_context(container):
+    """Omit the timing-only list when the acoustic rows fully preserve it."""
+    features = container.get('acoustic_features', {})
+    compact = dict(features)
+    for timing, acoustics in (('syllables', 'syllable_acoustics'), ('words', 'word_acoustics')):
+        items, measured = features.get(timing) or [], features.get(acoustics) or []
+        if items and len(items) == len(measured) and all(
+            key in row and row[key] == value for item, row in zip(items, measured) for key, value in item.items()
+        ):
+            del compact[timing]
+    return {**container, 'acoustic_features': compact} if compact != features else container
 
 
 def allowed_feature_paths(container):
@@ -88,7 +103,7 @@ def compress_track(series, bin_frames=BIN_FRAMES, decimals=1):
     return {'first_center_s': new_center if binned else None, 'hop_s': new_hop, 'values': binned}
 
 
-def window_summary(tracks, start, end, syllables):
+def window_summary(tracks, start, end, syllables, words=None):
     pitch = slice_track(tracks['pitch_hz'], start, end)['values']
     rms = slice_track(tracks['rms_dbfs'], start, end)['values']
     f0 = [value for value in pitch if value is not None]
@@ -99,11 +114,11 @@ def window_summary(tracks, start, end, syllables):
         'rms_median_dbfs': round(median(rms), 1) if rms else None,
         'rms_active_frame_fraction': round(sum(value >= ACTIVITY_DBFS for value in rms) / len(rms), 2) if rms else None,
     }
-    if syllables:
-        # Count aligned syllable midpoints in each half-open window only when alignment exists.
-        syllables_here = sum(start <= (item['start_s'] + item['end_s']) / 2 < end for item in syllables)
-        row['aligned_syllable_count'] = syllables_here
-        row['aligned_syllables_per_s'] = round(syllables_here / (end - start), 2)
+    for label, items in (('syllable', syllables), ('word', words)):
+        if items:
+            count = sum(start <= (item['start_s'] + item['end_s']) / 2 < end for item in items)
+            row[f'aligned_{label}_count'] = count
+            row[f'aligned_{label}s_per_s'] = round(count / (end - start), 2)
     return row
 
 
@@ -134,7 +149,7 @@ def prosody_evidence(tracks, start, end, stats):
     for i in range(count):
         left = round(start + i * STRIDE_S, 4)
         right = round(end, 4) if i == count - 1 else round(min(end, left + WINDOW_S), 4)
-        windows.append(window_summary(dense, left, right, stats.get('syllables')))
+        windows.append(window_summary(dense, left, right, stats.get('syllables'), stats.get('words')))
     return {
         'frame_tracks': compact,
         'local_acoustics': {

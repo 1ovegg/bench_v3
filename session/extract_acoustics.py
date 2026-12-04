@@ -36,19 +36,21 @@ def span_duration(spans):
     return sum(right - left for left, right in spans)
 
 
-def syllable_features(unit, np, track=None):
-    syllables = unit.get('syllables', [])
+def syllable_features(unit, np, track=None, *, granularity='syllable'):
+    plural = f'{granularity}s'
+    syllables = unit.get(plural, [])
     if not syllables:
         return {}
     values = np.asarray([row['end_s'] - row['start_s'] for row in syllables])
-    report = {'syllables': syllables, 'syllable_count': len(values), 'syllable_durations_s': summarize(values, np),
-              'syllable_duration_cv': float(values.std() / values.mean()),
-              'syllables_per_s': len(values) / (unit['end_s'] - unit['start_s']),
-              'syllables_per_aligned_speech_s': len(values) / float(values.sum()),
-              'initial_syllable_s': float(values[0]), 'final_syllable_s': float(values[-1]),
+    report = {plural: syllables, f'{granularity}_count': len(values), f'{granularity}_durations_s': summarize(values, np),
+              f'{granularity}_duration_cv': float(values.std() / values.mean()),
+              f'{plural}_per_s': len(values) / (unit['end_s'] - unit['start_s']),
+              f'{plural}_per_aligned_speech_s': len(values) / float(values.sum()),
+              f'initial_{granularity}_s': float(values[0]), f'final_{granularity}_s': float(values[-1]),
               'final_to_previous_median_duration_ratio': float(values[-1] / np.median(values[:-1])) if len(values) > 1 else None}
     if track is not None:
-        report['syllable_acoustics'] = [{**syllable, **track.edge(syllable['start_s'], syllable['end_s'])} for syllable in syllables]
+        report[f'{granularity}_acoustics'] = [{**syllable, **track.edge(syllable['start_s'], syllable['end_s'])}
+                                             for syllable in syllables]
     return report
 
 
@@ -183,8 +185,10 @@ def extract(manifest, root, np, praat):
             units = {unit['id']: unit for unit in reply['sentence_units']}
             for unit in units.values():
                 features = audio.region(unit['start_s'], unit['end_s'], unit['text'])
+                granularity = 'word' if unit.get('words') else 'syllable'
                 row['sentences'].append({'unit_id': unit['id'], 'start_s': unit['start_s'], 'end_s': unit['end_s'],
-                                         'boundary_method': unit['boundary_method'], **features, **syllable_features(unit, np, audio)})
+                                         'boundary_method': unit['boundary_method'], **features,
+                                         **syllable_features(unit, np, audio, granularity=granularity)})
             sentence_features = {unit['unit_id']: unit for unit in row['sentences']}
             for boundary in reply['sentence_boundaries']:
                 left_id, right_id = boundary['left_unit_id'], boundary['right_unit_id']

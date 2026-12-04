@@ -76,6 +76,40 @@ def example_result(kind, rubric, ref, *, start=None, end=None, quote=None, user_
 
 
 class JudgesTests(unittest.TestCase):
+    def test_prosody_request_omits_duplicated_syllable_timings(self):
+        syllable = {'text': '说', 'start_s': .1, 'end_s': .3}
+        acoustic_row = {**syllable, 'f0_hz': 120, 'rms_dbfs': -18}
+        job = {'task': 'prosody', 'rubric': {'rhythm': '节奏'},
+               'audio': [{'ref_id': 'r1', 'file': 'reply.wav', 'start_s': 0, 'end_s': .5, 'role': 'reply'}],
+               'context': {'frame_tracks': {}, 'acoustic_features': {'syllables': [syllable]}}}
+        result = example_result('prosody', job['rubric'], 'r1', start=.1, end=.3)
+        citation = result['evidence'][0]
+        features = job['context']['acoustic_features']
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_wav(root / 'reply.wav', b'\x01\x00' * RATE)
+            features['syllable_acoustics'] = [acoustic_row]
+            request = request_body(job, root, [], 'audio-fixture')
+            sent = json.loads(request['messages'][1]['content'][0]['text'])['context']['acoustic_features']
+            self.assertEqual(sent, {'syllable_acoustics': [acoustic_row]})
+            self.assertEqual(features['syllables'], [syllable])
+
+            citation['feature'] = 'acoustic_features.syllable_acoustics'
+            self.assertEqual(validate_result(job, result, live=True)['overall_score'], 4)
+            citation['feature'] = 'acoustic_features.syllables'
+            with self.assertRaisesRegex(ValueError, '未提供的声学特征'):
+                validate_result(job, result, live=True)
+            self.assertEqual(validate_result(job, result)['status'], 'scored')
+
+            for measured in ([], [{**acoustic_row, 'end_s': .25}]):
+                with self.subTest(measured=measured):
+                    features['syllable_acoustics'] = measured
+                    request = request_body(job, root, [], 'audio-fixture')
+                    sent = json.loads(request['messages'][1]['content'][0]['text'])['context']['acoustic_features']
+                    self.assertEqual(sent['syllables'], [syllable])
+                    self.assertEqual(validate_result(job, result, live=True)['status'], 'scored')
+
     def test_timbre_jobs_use_reply_audio_and_validate_a_window_pair(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

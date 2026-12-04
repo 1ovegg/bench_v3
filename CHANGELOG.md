@@ -4,6 +4,27 @@
 
 ---
 
+## 2026-12-04
+
+### HumDial Task 3 主线评测
+
+- 新增 [HumDial 主线脚本](session/evaluate_humdial_main.py)，复用已采集的用户音频、模型回复、ASR 和说话人特征，依次运行 `align`、`prepare`、`judge`、`report`。支持按场景执行、按场次断点续评、失败任务重跑，以及网关请求限速和 HTTP 429 退避。报告按语言和模型汇总评分分布，并并列列出已有的 UTMOS 与 ECAPA 跨轮余弦相似度。
+- 句内韵律按句调用，一次返回五维分数。句间衔接按相邻句界调用。回复内音色、单轮情感和声音角色各按回复调用，单轮情感一次返回 `scene_fit`、`audio_expression`、`text_audio_match` 及各自理由。跨轮情感连贯性、声音角色稳定性和文本角色遵循按场次调用。 [任务准备](session/prepare_judges.py) · [评审协议](session/run_judges.py)
+
+### 分句、强制对齐与评分规则
+
+- 英文转录改用本地 Whisper 词级时间戳与标点分句，中文沿用 FunASR 字级时间戳与标点。MMS_FA 在句内对齐中文音节与英文词，提供逐音节或逐词的声学特征、短窗语速与句界两侧语速。 [转录与评审脚本](session/evaluate_humdial_turns.py) · [强制对齐](session/align_syllables.py) · [声学提取](session/extract_acoustics.py)
+- 韵律请求中，`syllable_acoustics` 或 `word_acoustics` 完整覆盖对应的文本和时间边界时，省去重复的 `syllables` 或 `words`。仅有时间边界时仍保留原字段，内部特征计算可继续使用时间边界。实时评审按实际发出的字段校验证据引用，历史离线结果可按原输入校验。 [特征打包](session/prosody_evidence.py) · [回归测试](session/tests/test_judges.py)
+- 独立复评新增 `independent_v2`，隐藏候选模型名称，将 4 分定义为表现良好，要求 5 分有具体的正向证据，分别报告评分分布。本次细粒度主线使用原有主线量表。 [独立复评脚本](session/evaluate_humdial_turns.py)
+
+#### 实测结果
+
+- 复用 40 场对话（中文、英文各 20 场），对豆包 Seeduplex `1.2.6.1` 与 `qwen-audio-3.1-realtime-flash` 的 280 条回复进行评测，评审模型统一为 `qwen3.5-omni-plus`。强制对齐覆盖 212 个中文句子、334 个英文句子。
+- 主线生成 1,892 个评审任务，保留 1,891 份模型响应，其中 1,889 项有数值评分，2 个英文句界证据不足。另有 1 条回复因有效音色窗口不足而在请求前跳过。从首次发起评审到最后一份结果落盘约 1 小时 57 分钟，包含等待和重试。实际 HTTP 尝试总数未完整记录。报告位于本地 `session/outputs/humdial_task3_20261203/main_pipeline/`。
+- 独立复评的音频自然度满分率从 90.0% 降至 78.2%。细粒度主线中仍有 524/546 个句子的五维韵律均为 5 分，英文 `scene_fit` 有 139/140 条为 5 分。部分英文句界音频未完整覆盖后一句首词，低分仍需回听核查。对比盲评是本次分析提出的后续验证方向。
+
+---
+
 ## 2026-12-03
 
 ### 逐回复音色一致性评审

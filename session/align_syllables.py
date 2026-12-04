@@ -22,6 +22,11 @@ CHINESE_DIGITS = ('零', '一', '二', '三', '四', '五', '六', '七', '八',
 LIANG_FOLLOWERS = set('个只条天年月周分秒次遍位名本张件块元万千百亿')
 NUMBER_PATTERN = re.compile(r'[0-9]+(?:\.[0-9]+)?')
 TOKEN_PATTERN = re.compile(r'[\u3400-\u4dbf\u4e00-\u9fff\U00020000-\U000323af]|' + NUMBER_PATTERN.pattern + r'|[A-Za-z]+')
+ENGLISH_WORD = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
+
+
+def english_align_units(text):
+    return [(word, word.lower().replace("'", '').replace('’', '')) for word in ENGLISH_WORD.findall(text)]
 
 
 def _int_to_chinese(value):
@@ -182,9 +187,10 @@ def reconcile_unit_texts(units, reference_text):
 class SyllableAligner:
     """Lazy-loaded MMS_FA forced aligner cached under session/_model_cache."""
 
-    def __init__(self, cache_dir=None, offline=False):
+    def __init__(self, cache_dir=None, offline=False, device='cpu'):
         self.cache_dir = Path(cache_dir) if cache_dir else Path(__file__).resolve().parent / '_model_cache'
         self.offline = offline
+        self.device = device
         self._loaded = None
 
     def _load(self):
@@ -205,13 +211,13 @@ class SyllableAligner:
         if os.environ.get('TORCH_HOME') is None:
             os.environ['TORCH_HOME'] = str(self.cache_dir)
         model = bundle.get_model(with_star=False)
-        model.eval()
+        model.to(self.device).eval()
         self._loaded = (torch, torchaudio, bundle, model, bundle.get_tokenizer(), bundle.get_aligner())
         return self._loaded
 
-    def align_interval(self, audio_path, text, start_s=0.0, end_s=None):
+    def align_interval(self, audio_path, text, start_s=0.0, end_s=None, *, language='zh'):
         """Force-align syllables within [start_s, end_s] of a mono PCM16 WAV."""
-        units = text_to_align_units(text)
+        units = english_align_units(text) if language == 'en' else text_to_align_units(text)
         if not units:
             return []
         with wave.open(str(audio_path), 'rb') as reader:
@@ -233,8 +239,8 @@ class SyllableAligner:
             waveform = torchaudio.functional.resample(waveform, rate, bundle.sample_rate)
         tokens = tokenizer([roman for _, roman in units])
         with torch.inference_mode():
-            emission, _ = model(waveform)
-            spans_per_unit = aligner(emission[0], tokens)
+            emission, _ = model(waveform.to(self.device))
+            spans_per_unit = aligner(emission[0].cpu(), tokens)
         seg_duration = (last - first) / rate
         frame_step = seg_duration / emission.shape[1]
         syllables = []

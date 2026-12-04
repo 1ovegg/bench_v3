@@ -14,7 +14,7 @@ from export_replies import load
 from extract_acoustics import AcousticTrack, ACTIVITY_DBFS, MIN_PAUSE_S, syllable_features
 from prepare_judges import digest
 from prosody_evidence import (PROSODY_DIMENSIONS, PROSODY_EVIDENCE_VERSION, PROSODY_FEATURE_ENUM_TEXT,
-                              allowed_feature_paths, prosody_evidence)
+                              allowed_feature_paths, compact_prosody_context, prosody_evidence)
 from run_judges import NoRedirect, nonempty, numeric, parse_completion, rating, wav_bytes
 
 
@@ -29,13 +29,13 @@ PROMPT = '''你是一名中文语音韵律评测员。评价提供的单个目�
 请分别评估五个维度：
 - pitch：句中音高走势，是否有可听的突跳、平直或不合语义的调型。
 - stress：语境是否需要突出某个信息，实际听感及相邻时段的 F0、RMS 和时长是否支持该判断。
-- rhythm：速度、时长分布和节奏变化是否影响流畅度。有音节对齐时结合 local_acoustics.windows 中的 aligned_syllables_per_s 与 acoustic_features.syllable_acoustics / syllable_duration_cv 核对局部加速或拖慢；无音节对齐时汉字每秒仅作整句参考。
+- rhythm：速度、时长分布和节奏变化是否影响流畅度。有音节对齐时结合 local_acoustics.windows 中的 aligned_syllables_per_s、逐音节时长和 syllable_duration_cv 核对局部加速或拖慢；无音节对齐时汉字每秒仅作整句参考。
 - pausing：停顿的位置、时长是否符合语义分组。试听确认低能量区间是否表现为可听停顿。
 - final_intonation：句末音调、放慢与收束是否贴合句型。若怀疑切片影响句末，说明限制。
 
 每维先写听到的现象，再引用所提供的局部数据，最后说明它对语义或流畅度的影响。
 写明听感与特征是否相互支持。只引用输入里实际提供的数据及字段名。
-整句统计只支持整句描述。若 alignment.word_or_syllable_alignment_available 为 true，请重点利用 local_acoustics.windows 中的 aligned_syllables_per_s、acoustic_features.syllables 和 syllable_acoustics 分析局部语速变化与重音；若为 false，音节时长、逐词数值和精确词界均留为未知。
+整句统计只支持整句描述。若 alignment.word_or_syllable_alignment_available 为 false，音节时长、逐词数值和精确词界均留为未知。
 frame_tracks.pitch_hz 中 null 的 F0 点无可用值。
 frame_tracks 保存压缩后的局部序列。第 i 个值（从 0 开始）的时间为 first_center_s + i × hop_s。
 local_acoustics.windows 按短窗列出音高和能量活动。比较相邻窗，并试听核对局部快慢。
@@ -71,7 +71,7 @@ def build_packet(sentence_id, transcript, context, ref_id, audio_path, start, en
         unit = {'start_s': start, 'end_s': end, 'syllables': syllables}
         stats.update(syllable_features(unit, np, track))
     tracks = track.contours()
-    return {
+    return compact_prosody_context({
         'sentence_id': sentence_id,
         'transcript': transcript,
         'context': context,
@@ -82,7 +82,7 @@ def build_packet(sentence_id, transcript, context, ref_id, audio_path, start, en
         'feature_parameters': {'activity_threshold_dbfs': ACTIVITY_DBFS, 'minimum_detected_pause_s': MIN_PAUSE_S},
         'acoustic_features': stats,
         **prosody_evidence(tracks, start, end, stats),
-    }
+    })
 
 
 def prepare(manifest_path, out):
@@ -104,6 +104,7 @@ def prepare(manifest_path, out):
         f'{reply["reply_id"]}/{unit["id"]}', unit['text'],
         {'previous_sentence': reply['sentence_units'][0]['text']},
         reply['reply_id'], path, start, end, unit['boundary_method'], np, parselmouth, local_audio,
+        syllables=unit.get('syllables'),
     )
     write_new_json(out / 'input.json', packet)
 
@@ -144,15 +145,19 @@ def evaluate(out):
     key = os.environ.get('PROSODY_PILOT_API_KEY', '').strip()
     if not key:
         raise ValueError('请先在 session/.env 里填写 PROSODY_PILOT_API_KEY')
-    packet = load(out / 'input.json')
+    saved_packet = load(out / 'input.json')
+    packet = compact_prosody_context(saved_packet)
     audio = out / packet['audio']['file']
     if digest(audio) != packet['audio']['sha256']:
         raise ValueError('音频和已提取的声学输入不一致')
     if (out / 'response_raw.json').exists():
         raise FileExistsError('本次已保存接口响应。如需重测，请使用新的目录。')
     encoded = base64.b64encode(audio.read_bytes()).decode('ascii')
+    prompt = (out / 'prompt.txt').read_text(encoding='utf-8')
+    if packet is not saved_packet:
+        prompt += '\n\n本次逐音节文本、时间边界和声学值统一由 acoustic_features.syllable_acoustics 提供，请引用该路径。'
     body = {'model': MODEL, 'stream': True, 'modalities': ['text'], 'temperature': 0,
-            'messages': [{'role': 'system', 'content': (out / 'prompt.txt').read_text(encoding='utf-8')},
+            'messages': [{'role': 'system', 'content': prompt},
                          {'role': 'user', 'content': [{'type': 'text', 'text': json.dumps(packet, ensure_ascii=False)},
                                                        {'type': 'input_audio', 'input_audio': {
                                                            'format': 'wav', 'data': 'data:audio/wav;base64,' + encoded}}]}]}
