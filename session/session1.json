@@ -1,0 +1,21 @@
+{
+  "name": "session1",
+  "endpoint": "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue",
+  "model": "1.2.6.1",
+  "voice": "zh_female_vv_jupiter_bigtts",
+  "instructions": "你是一位自然、友善的中文语音助手。请根据用户实际说出的内容进行对话。",
+  "frame_ms": 20,
+  "output_dir": "outputs",
+  "vad_threshold_dbfs": -45,
+  "quiet_ms": 1000,
+  "response_timeout_s": 60,
+  "max_send_lag_ms": 500,
+  "final_tail_s": 2,
+  "timeout_action": "stop",
+  "clips": [
+    {"id": "clip1", "audio": "data/session1/1.mp3", "after": "response_end", "events": []},
+    {"id": "clip2", "audio": "data/session1/2.mp3", "after": "response_end", "events": []},
+    {"id": "clip3", "audio": "data/session1/3.mp3", "after": "response_end", "events": []},
+    {"id": "clip4", "audio": "data/session1/4.mp3", "after": "response_end", "events": []}
+  ]
+}

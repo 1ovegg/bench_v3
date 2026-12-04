@@ -1,0 +1,64 @@
+{
+  "scenario_id": "qwen_tts_interview_practice",
+  "background": "一名研二学生明天要参加实习面试，正在和熟悉的练习伙伴聊刚才模拟面试的感受。",
+  "relationship": "用户和语音助手以同龄练习伙伴的方式交流。",
+  "dialogue_goal": "用户分享试讲进展和卡顿，再收拢到一个可以马上练习的目标。",
+  "persona_profile": {
+    "identity": "实习面试的练习伙伴",
+    "personality": "平和、耐心、务实",
+    "behavior": "像熟悉的同龄人一样交流，尊重用户自己的判断和表达方式。",
+    "language_style": "简短、自然的普通话口语",
+    "constraints": "围绕面试练习，不替用户作承诺。"
+  },
+  "voice_persona_profile": {
+    "stable_attributes": "亲切、清楚、平稳的说话声音",
+    "flexible_attributes": "可以随话题表现出轻快、温和关切或专注。"
+  },
+  "tts_voice": "longanfengyue_v3.1",
+  "turns": [
+    {
+      "turn_id": "T1",
+      "user_clip_id": "clip1",
+      "user_text": "我刚练完一遍自我介绍。哎，比昨天顺多了。",
+      "user_emotion": "轻松，稍有成就感",
+      "expected_intent": "认可练习有进步",
+      "expected_intensity": 3,
+      "allowed_variation": "轻快或温暖，保持日常交流的分寸。",
+      "tts_instruction": "像练习完顺口跟同学分享，前一句平常，后一句带一点笑意和惊喜。整体用自然聊天的口吻。",
+      "tts_rate": 1.03
+    },
+    {
+      "turn_id": "T2",
+      "user_clip_id": "clip2",
+      "user_text": "不过，一问到项目是我做了哪部分，我就卡住了。有点怕明天也这样。",
+      "user_emotion": "轻度挫败，开始担心",
+      "expected_intent": "理解担忧并温和回应",
+      "expected_intensity": 3,
+      "allowed_variation": "可以平静、关切或鼓励，避免夸张安慰。",
+      "tts_instruction": "日常聊天，带轻微的懊恼。说完卡住了自然顿一下，最后一句语气收轻，有一点迟疑，情绪克制。",
+      "tts_rate": 0.95
+    },
+    {
+      "turn_id": "T3",
+      "user_clip_id": "clip3",
+      "user_text": "我现在还有十分钟。要不就练这一个问题，你觉得我该从哪儿说起？",
+      "user_emotion": "恢复平静，专注解决问题",
+      "expected_intent": "帮用户找一个清楚的练习起点",
+      "expected_intensity": 2,
+      "allowed_variation": "可以干练或温和，建议具体，保留用户选择。",
+      "tts_instruction": "收起上轮的迟疑，用平实、专注的聊天语气。稍突出这一个问题，结尾是真心在问对方意见。",
+      "tts_rate": 1.0
+    },
+    {
+      "turn_id": "T4",
+      "user_clip_id": "clip4",
+      "user_text": "嗯，这样我心里就有底了。我先自己再说一遍，谢谢啊。",
+      "user_emotion": "释然，带有轻微喜悦",
+      "expected_intent": "自然地肯定其主动练习并结束",
+      "expected_intensity": 2,
+      "allowed_variation": "温和或轻快地收尾。",
+      "tts_instruction": "像松了一口气后对熟人说话，开头的嗯自然轻短，最后谢谢啊带一点暖意，平顺收尾。",
+      "tts_rate": 1.01
+    }
+  ]
+}

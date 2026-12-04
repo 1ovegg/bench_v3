@@ -1,0 +1,50 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+
+# Python, Node.js, and local dependency caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+.venv_*/
+node_modules/
+
+# Audio and dataset archives
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.opus
+*.m4a
+*.aac
+*.wma
+*.pcm
+*.zip
+
+# Benchmark inputs, generated results, and third-party dataset copies
+/session/data/
+/session/outputs/
+/session/audio_inspection.json
+/datasets/
+
+# Keep dataset recipes, scripts, and documentation in Git
+/dataset_v1/*
+!/dataset_v1/README.md
+!/dataset_v1/plan.json
+/dataset_v2_expanded/*
+!/dataset_v2_expanded/README.md
+!/dataset_v2_expanded/plan.json
+!/dataset_v2_expanded/scripts/
+!/dataset_v2_expanded/provenance/
+/dataset_v2_expanded/provenance/*
+!/dataset_v2_expanded/provenance/batch3_plan.json
+!/dataset_v2_expanded/provenance/dataset_v1/
+/dataset_v2_expanded/provenance/dataset_v1/*
+!/dataset_v2_expanded/provenance/dataset_v1/plan.json
+!/dataset_v2_expanded/provenance/before_v1_merge/
+/dataset_v2_expanded/provenance/before_v1_merge/*
+!/dataset_v2_expanded/provenance/before_v1_merge/plan.json

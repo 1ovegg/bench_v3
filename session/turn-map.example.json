@@ -1,0 +1,9 @@
+{
+  "episode_id": "replace_with_capture_directory_name",
+  "verified": false,
+  "turns": [
+    {"turn_id": "T1", "reply_id": null},
+    {"turn_id": "T2", "reply_id": null},
+    {"turn_id": "T3", "reply_id": null}
+  ]
+}

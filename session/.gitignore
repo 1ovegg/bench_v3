@@ -1,0 +1,7 @@
+.env
+_deps/
+_eval_deps/
+_model_cache/
+.venv_funasr/
+__pycache__/
+outputs/
