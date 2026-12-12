@@ -1,11 +1,10 @@
-"""Evaluate existing HumDial captures with the main pipeline's individual judge tasks."""
+"""Evaluate existing HumDial captures with reply- and episode-level judges."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import json
+from functools import cache
 import os
 from pathlib import Path
-import re
 from statistics import mean
 from threading import Lock
 import time
@@ -17,19 +16,31 @@ from evaluate_humdial_task3 import ENDPOINT, MODEL, OUTPUT, local_path
 from evaluate_humdial_turns import read_batch, sentence_output, turn_file
 from export_replies import load
 from extract_acoustics import extract
-from prepare_judges import digest, quality_tasks, scenario_tasks, timbre_tasks
-from run_judges import Backend, lock_run, run_batch, save_json_file, transcript_quote, validate_result
+from humdial_judges import HumDialBackend, OUTPUT_DIRECTORY, PROTOCOL, RUBRICS, build_jobs, run_grouped
+from prepare_judges import audio_ref
+from run_judges import lock_run, save_json_file
 from run_humdial_task3 import MODELS, ROLE
 from transcribe_replies import normalize
 
 
-NONVERBAL_LABEL = re.compile(r'\[(?:叹息声|笑声|清嗓声|咳嗽声|哈欠声|哭腔|laugh|sobbing|clears throat|sigh|cough|yawn|sneeze)\]')
+def previous_input(root, dialogue_id, model, filename):
+    paths = (root / stage / dialogue_id / model / filename
+             for stage in ('main_pipeline_grouped_v3', 'main_pipeline_grouped_v2', 'main_pipeline'))
+    return next((path for path in paths if path.is_file()), None)
+
+
+@cache
+def get_aligner(device):
+    import torch
+
+    torch.set_num_threads(3)
+    return SyllableAligner(offline=True, device=device)
 
 
 def scene_metadata(sample, episode):
     turns = [{
         'turn_id': f'T{turn["turn_id"]:02d}', 'user_clip_id': f'T{turn["turn_id"]:02d}',
-        'user_text': turn['text'], 'user_emotion': turn['emotion'] or 'unspecified',
+        'user_text': turn['text'],
         'expected_intent': '根据用户原话、语气和前序对话回应此轮处境。',
         'expected_intensity': 3,  # The schema requires an integer; clear it before sending to the judge.
         'allowed_variation': 'HumDial 未标注助手的目标强度。按语境选择自然的表达，允许克制或热情。',
@@ -79,11 +90,20 @@ def aligned_reply(asr, reply, language, aligner):
             'sentence_units': units, 'sentence_boundaries': boundaries, 'alignment_errors': failed}
 
 
-def prepare_alignment(root, directory, sample, model, captured, aligner):
+def prepare_alignment(root, directory, sample, model, captured, device):
     manifest_path = directory / 'evaluation_input.json'
     if manifest_path.is_file():
         return load(manifest_path)
     sid = sample['dialogue_id']
+    legacy = previous_input(root, sid, model, 'evaluation_input.json')
+    if legacy is not None:
+        manifest = load(legacy)
+        for reply in manifest['replies']:
+            reply['audio'] = Path(os.path.relpath(legacy.parent / reply['audio'], directory)).as_posix()
+        directory.mkdir(parents=True, exist_ok=True)
+        save_json_file(manifest_path, manifest)
+        return manifest
+    aligner = get_aligner(device)
     existing = root / 'detailed_turns'
     episode = {'id': f'{sid}/{model}', 'status': 'completed', 'test_mode': False, 'scenario_id': sid}
     manifest = {'schema_version': '1.0', 'episode': episode,
@@ -99,140 +119,63 @@ def prepare_alignment(root, directory, sample, model, captured, aligner):
     return manifest
 
 
-def prepare_case(root, directory, sample, model, captured, aligner):
-    import numpy as np
-    import parselmouth
-
+def prepare_case(root, directory, sample, model, captured, device):
     package_path = directory / 'judge_inputs.json'
     if package_path.exists():
         return load(package_path)
-    manifest = prepare_alignment(root, directory, sample, model, captured, aligner)
+    manifest = prepare_alignment(root, directory, sample, model, captured, device)
     episode, sid = manifest['episode'], sample['dialogue_id']
     scene = scene_metadata(sample, episode)
     mapping = {'episode_id': episode['id'], 'verified': True, 'turns': []}
-    speaker_rows, original_users = [], {}
+    speaker_rows, user_audio = [], {}
     for turn, reply in zip(sample['turns'], manifest['replies'], strict=True):
         tid = turn['turn_id']
         mapping['turns'].append({'turn_id': f'T{tid:02d}', 'reply_id': reply['reply_id']})
-        speaker = load(turn_file(root / 'detailed_turns', 'speaker', sid, tid, model))
+        speaker_path = turn_file(root / 'detailed_turns', 'speaker', sid, tid, model)
+        speaker = load(speaker_path) if speaker_path.is_file() else {'status': 'missing'}
         speaker_rows.append({'reply_id': reply['reply_id'], **speaker})
-        original_users[f'T{tid:02d}'] = turn
-    manifest_path = directory / 'evaluation_input.json'
-    measured = extract(manifest, directory, np, parselmouth)
-    save_json_file(directory / 'acoustic_features.json', {'episode': episode, 'replies': measured}, overwrite=True)
+        path = local_path(turn['audio']).resolve(strict=True)
+        with wave.open(str(path), 'rb') as audio:
+            duration = audio.getnframes() / audio.getframerate()
+        ref_id = f'T{tid:02d}'
+        user_audio[ref_id] = audio_ref(f'user_{ref_id}', Path(os.path.relpath(path, directory)).as_posix(),
+                                       0, duration, role='user')
+    acoustic_path = directory / 'acoustic_features.json'
+    legacy = previous_input(root, sid, model, 'acoustic_features.json')
+    if acoustic_path.is_file():
+        measured = load(acoustic_path)['replies']
+    elif legacy is not None:
+        measured = load(legacy)['replies']
+    else:
+        import numpy as np
+        import parselmouth
+
+        measured = extract(manifest, directory, np, parselmouth)
+    if not acoustic_path.exists():
+        save_json_file(acoustic_path, {'episode': episode, 'replies': measured})
     acoustics = {row['reply_id']: row for row in measured}
-    paths = {row['reply_id']: row['audio'] for row in manifest['replies']}
     errors = {f'{reply["reply_id"]}/{unit}': error for reply in manifest['replies']
               for unit, error in reply['alignment_errors'].items()}
-    jobs, coverage = quality_tasks(manifest['replies'], acoustics, paths)
-    for job in jobs:
-        if job['task'] == 'prosody' and job['target'] in errors:
-            job.update(status='skipped', skip_reason=f'forced_alignment_failed: {errors[job["target"]]}')
-    jobs.extend(timbre_tasks(manifest, manifest_path, {
-        'metric': 'speaker_embedding_cosine', 'episode': episode, 'diagnostic': False,
-        'evaluation_manifest_sha256': digest(manifest_path), 'window_protocol': {'pairing': 'all_pairs'},
-        'replies': speaker_rows,
-    }, acoustics, paths, False))
-    advanced = scenario_tasks(scene, mapping, manifest, acoustics, paths)
-    for job in advanced:
-        context = job['context']
-        for turn in ([context['turn']] if 'turn' in context else context.get('turns', [])):
-            turn['expected_intensity'] = None
-        if job['task'] == 'emotion_turn':
-            user = original_users[job['target']]
-            path = local_path(user['audio']).resolve(strict=True)
-            with wave.open(str(path), 'rb') as audio:
-                duration = audio.getnframes() / audio.getframerate()
-            job['audio'].insert(0, {'ref_id': f'user_{job["target"]}',
-                                    'file': Path(os.path.relpath(path, directory)).as_posix(),
-                                    'start_s': 0, 'end_s': duration, 'role': 'user'})
-    jobs.extend(advanced)
+    counts = [len(unit.get('syllables') or unit.get('words') or []) for reply in manifest['replies']
+              for unit in reply['sentence_units']]
+    jobs = build_jobs(manifest, scene, mapping, acoustics, speaker_rows, user_audio, sample['language'])
     package = {'dialogue_id': sid, 'language': sample['language'], 'model': model, 'episode': episode,
-               'alignment_errors': errors, 'quality_reply_coverage': coverage, 'jobs': jobs}
+               'protocol': PROTOCOL, 'alignment_errors': errors,
+               'alignment': {'sentences': sum(count > 0 for count in counts), 'units': sum(counts)}, 'jobs': jobs}
     save_json_file(package_path, package)
     return package
 
 
 def judge_case(directory, backend, retry_failed):
     package = load(directory / 'judge_inputs.json')
+    if package.get('protocol') != PROTOCOL:
+        raise ValueError(f'评审请求协议不匹配，请用 prepare 生成 {PROTOCOL} 的请求：{directory}')
     out = directory / 'judgments'
     out.mkdir(exist_ok=True)
     with lock_run(out / '.lock'):
-        jobs = package['jobs']
-        if retry_failed:
-            jobs = [with_validation_feedback(job, out / f'{index:06d}.json') for index, job in enumerate(jobs, 1)]
-        rows = run_batch(jobs, directory, out, {'text': backend, 'audio': backend}, None, 120,
-                         retries=2, retry_failed=retry_failed)
-        save_json_file(out / 'report.json', {'judge': backend.model, 'results': rows}, overwrite=True)
+        rows = run_grouped(package['jobs'], directory, out, backend, retry_failed)
+        save_json_file(out / 'report.json', {'judge': backend.model, 'protocol': PROTOCOL, 'results': rows}, overwrite=True)
     return Counter(row['status'] for row in rows)
-
-
-def restore_humdial_quote(text, quote):
-    if exact := transcript_quote(text, quote):
-        return exact
-    labels = {index for match in NONVERBAL_LABEL.finditer(text) for index in range(match.start(), match.end())}
-    indices = [index for index in range(len(text)) if index not in labels]
-    spoken = ''.join(text[index] for index in indices)
-    if matched := transcript_quote(spoken, quote):
-        offset = spoken.index(matched)
-        return text[indices[offset]:indices[offset + len(matched) - 1] + 1]
-    return None
-
-
-def recover_user_quote(job, path, row):
-    if job['task'] != 'emotion_turn' or '用户发言证据' not in row['reason']:
-        return False
-    context = job['context']
-    originals = {turn['turn_id']: turn['user_text'] for turn in [*context['history'], context['turn']]}
-    try:
-        result = json.loads(row['raw_response'])
-        citations = []
-        for citation in result['observations']['user_context_evidence']:
-            original = originals.get(citation['turn_id'], '')
-            if quote := restore_humdial_quote(original, citation['quote']):
-                citations.append({**citation, 'quote': quote})
-                continue
-            fragments = re.split(r'\s+(?:\.\.\.|…)\s+', citation['quote'])
-            if len(fragments) < 2:
-                return False
-            cursor = 0
-            for fragment in fragments:
-                quote = restore_humdial_quote(original[cursor:], fragment)
-                if quote is None:
-                    return False
-                cursor = original.index(quote, cursor) + len(quote)
-                citations.append({**citation, 'quote': quote})
-        result['observations']['user_context_evidence'] = citations
-        checked = validate_result(job, result, live=True)
-    except (KeyError, ValueError, TypeError):
-        return False
-    save_json_file(path, {**row, **checked, 'quote_normalization': 'restored_original_humdial_transcript'}, overwrite=True)
-    return True
-
-
-def with_validation_feedback(job, result_path):
-    if not result_path.is_file():
-        return job
-    result = load(result_path)
-    if result['status'] != 'failed' or not result.get('raw_response'):
-        return job
-    if recover_user_quote(job, result_path, result):
-        return job
-    feedback = {'previous_output_error': result['reason'],
-                'requirement': '按原量表重新评审。每项音频证据分别列出 metrics、ref_id、数值 start_s/end_s 和 observation。'
-                               '按原回复时间轴取值。在文本证据中优先选取很短的连续原文并逐字照抄，避开方括号音响标记。',
-                'reply_time_ranges': {ref['ref_id']: [ref['start_s'], ref['end_s']]
-                                      for ref in job['audio'] if ref['role'] == 'reply'}}
-    if job['task'] == 'emotion_turn' and '用户发言证据' in result['reason']:
-        context = job['context']
-        delimiter = r'[。！？!?；;]+|\.(?:\s|$)|' + NONVERBAL_LABEL.pattern
-        feedback['exact_user_quote_candidates'] = [
-            {'turn_id': turn['turn_id'], 'quote': phrase.strip()}
-            for turn in [context['turn'], *context['history']]
-            for phrase in re.split(delimiter, turn['user_text']) if phrase.strip()
-        ]
-        feedback['requirement'] += 'user_context_evidence 可只选一条相关的 exact_user_quote_candidates，完整照抄该对象。'
-    return {**job, 'context': {**job['context'], 'validation_feedback': feedback}}
 
 
 class PacedJudge:
@@ -283,6 +226,7 @@ class PacedJudge:
 
 def report(cases, output):
     coverage, scores, alignment_errors, alignment = Counter(), defaultdict(list), [], Counter()
+    metric_coverage, requests, transition_coverage = Counter(), Counter(), Counter()
     unscored = []
     prepared = 0
     for sample, model, directory in cases:
@@ -291,6 +235,8 @@ def report(cases, output):
             continue
         prepared += 1
         package = load(path)
+        for key, value in package['alignment'].items():
+            alignment[sample['language'], key] += value
         attempts = (directory / 'judgments').glob('[0-9][0-9][0-9][0-9][0-9][0-9].json')
         rated = {}
         for path in attempts:
@@ -306,23 +252,34 @@ def report(cases, output):
             scope = (sample['language'], model, job['task'])
             status = row.get('status', 'skipped' if job['status'] == 'skipped' else 'pending')
             coverage[(*scope, status)] += 1
-            if status not in ('scored', 'pending'):
-                unscored.append({'dialogue_id': sample['dialogue_id'], 'model': model, 'task': job['task'],
-                                 'target': job['target'], 'status': status,
-                                 'reason': row.get('reason', job.get('skip_reason'))})
-            if job['task'] == 'prosody':
-                fields = job['context']['acoustic_features']
-                count = fields.get('syllable_count', fields.get('word_count', 0))
-                if count:
-                    alignment[sample['language'], 'sentences'] += 1
-                    alignment[sample['language'], 'units'] += count
+            requests['planned'] += bool(job['rubric'])
+            requests['model_responses'] += sum('raw_response' in attempt for attempt in row.get('attempts', []))
+            for metric in RUBRICS[job['task']]:
+                metric_row = row.get('metrics', {}).get(metric, {})
+                omitted = job['omitted'].get(metric)
+                state = metric_row.get('status', ('not_applicable' if omitted == 'single_sentence' else 'skipped')
+                                       if omitted else 'pending')
+                metric_coverage[(*scope, metric, state)] += 1
+                if state not in ('scored', 'pending'):
+                    unscored.append({'dialogue_id': sample['dialogue_id'], 'model': model, 'task': job['task'],
+                                     'target': job['target'], 'metric': metric, 'status': state,
+                                     'reason': metric_row.get('reason', omitted)})
             for metric, value in row.get('scores', {}).items():
                 scores[(*scope, metric)].append(value)
+            if 'transition_naturalness' in job['rubric']:
+                transition = row.get('metrics', {}).get('transition_naturalness', {})
+                checked = {item['boundary_id']: item['status'] for item in transition.get('boundaries', [])}
+                for cue in job['context']['boundary_cues']:
+                    state = checked.get(cue['id'], transition.get('status', 'pending'))
+                    transition_coverage[state] += 1
     coverage_rows = [{'language': lang, 'model': model, 'task': task, 'status': status, 'count': count}
                      for (lang, model, task, status), count in sorted(coverage.items())]
     metric_rows = [{'language': lang, 'model': model, 'task': task, 'metric': metric,
                     'count': len(values), 'mean': mean(values), 'score_counts': dict(sorted(Counter(values).items()))}
                    for (lang, model, task, metric), values in sorted(scores.items())]
+    metric_coverage_rows = [{'language': lang, 'model': model, 'task': task, 'metric': metric,
+                             'status': status, 'count': count}
+                            for (lang, model, task, metric, status), count in sorted(metric_coverage.items())]
     previous_path = output.parent / 'detailed_turns/independent_v2/detailed_report.json'
     objective = defaultdict(list)
     selected = {(sample['dialogue_id'], model) for sample, model, _ in cases}
@@ -344,24 +301,33 @@ def report(cases, output):
                                  'units': alignment[language, 'units'], 'granularity': granularity}
                       for language, granularity in (('zh', 'syllable'), ('en', 'word'))}
     output.mkdir(parents=True, exist_ok=True)
-    save_json_file(output / 'report.json', {'expected_cases': len(cases), 'prepared_cases': prepared,
-                                           'coverage': coverage_rows, 'metrics': metric_rows,
+    save_json_file(output / 'report.json', {'protocol': PROTOCOL, 'expected_cases': len(cases),
+                                           'prepared_cases': prepared, 'requests': dict(requests),
+                                           'coverage': coverage_rows, 'metric_coverage': metric_coverage_rows,
+                                           'metrics': metric_rows,
+                                           'transition_boundary_coverage': dict(transition_coverage),
                                            'alignment': alignment_rows, 'alignment_errors': alignment_errors,
                                            'objective_metrics': objective_rows, 'unscored': unscored},
                    overwrite=True)
     totals = Counter()
     for (_, _, task, status), count in coverage.items():
         totals[task, status] += count
-    lines = ['# HumDial 主流程细粒度评测', '',
+    lines = ['# HumDial 回复级与场次级评测', '',
+             f'评审协议 `{PROTOCOL}`。计划首发 {requests["planned"]} 次，已保存模型响应 '
+             f'{requests["model_responses"]} 份。', '',
              f'已准备 {prepared}/{len(cases)} 个场次模型组合。MMS_FA 已对齐 '
              f'{alignment["zh", "sentences"]} 个中文句子中的 {alignment["zh", "units"]} 个音节，以及 '
              f'{alignment["en", "sentences"]} 个英文句子中的 {alignment["en", "units"]} 个词。', '',
-             '| 任务 | 已评分 | 证据不足 | 跳过 | 失败 | 依赖受阻 | 待评 |', '|---|---:|---:|---:|---:|---:|---:|']
+             '| 请求类型 | 已评分 | 部分有效 | 证据不足 | 跳过 | 失败 | 中断 | 待评 |',
+             '|---|---:|---:|---:|---:|---:|---:|---:|']
     for task in sorted({key[0] for key in totals}):
-        counts = [totals[task, status] for status in ('scored', 'insufficient_evidence', 'skipped', 'failed',
-                                                      'blocked_by_turn_results', 'pending')]
+        counts = [totals[task, status] for status in ('scored', 'partial', 'insufficient_evidence', 'skipped',
+                                                     'failed', 'interrupted', 'pending')]
         lines.append(f'| {task} | ' + ' | '.join(map(str, counts)) + ' |')
-    lines += ['', f'强制对齐失败数 {len(alignment_errors)}。逐项分数和失败位置见同目录 JSON。', '',
+    lines += ['', f'强制对齐失败数 {len(alignment_errors)}。逐项分数、适用状态和失败原因见同目录 JSON。', '',
+              f'句间衔接共 {sum(transition_coverage.values())} 个候选句界，已评分 '
+              f'{transition_coverage["scored"]} 个，证据不足 {transition_coverage["insufficient_evidence"]} 个。'
+              '每处句界的分数、理由和回听区间见各场次的 judgments/report.json。', '',
               '## 评分分布', '', '| 语言 | 模型 | 任务 | 指标 | 有效项 | 均分 | 满分率 |',
               '|---|---|---|---|---:|---:|---:|']
     for row in metric_rows:
@@ -389,29 +355,26 @@ def main():
     args = parser.parse_args()
     root = args.root.resolve()
     samples, captured = read_batch(root)
-    output = root / 'main_pipeline'
+    output = root / OUTPUT_DIRECTORY
     cases = [(sample, model, output / sample['dialogue_id'] / model) for sample in samples
              if not args.dialogue_id or sample['dialogue_id'] in args.dialogue_id for model in MODELS]
     if not cases:
         parser.error('未找到指定场景')
     if args.stage in ('align', 'prepare'):
-        import torch
-        torch.set_num_threads(3)
-        aligner = SyllableAligner(offline=True, device=args.device)
         for sample, model, directory in cases:
             if args.stage == 'align':
-                manifest = prepare_alignment(root, directory, sample, model, captured, aligner)
+                manifest = prepare_alignment(root, directory, sample, model, captured, args.device)
                 errors = sum(len(reply['alignment_errors']) for reply in manifest['replies'])
                 print(f'{sample["dialogue_id"]}/{model}: {errors} alignment errors', flush=True)
                 continue
-            package = prepare_case(root, directory, sample, model, captured, aligner)
+            package = prepare_case(root, directory, sample, model, captured, args.device)
             print(f'{sample["dialogue_id"]}/{model}: {len(package["jobs"])} jobs, '
                   f'{len(package["alignment_errors"])} alignment errors', flush=True)
     if args.stage == 'judge':
         if args.workers < 1 or not 0 < args.request_interval <= 4:
             parser.error('workers 须为正数，request-interval 须在 (0, 4]')
         load_env(ROOT / '.env')
-        backend = PacedJudge(Backend(ENDPOINT, MODEL, os.environ['PROSODY_PILOT_API_KEY']), args.request_interval)
+        backend = PacedJudge(HumDialBackend(ENDPOINT, MODEL, os.environ['PROSODY_PILOT_API_KEY']), args.request_interval)
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             jobs = {pool.submit(judge_case, directory, backend, args.retry_failed): (sample, model)
                     for sample, model, directory in cases if (directory / 'judge_inputs.json').is_file()}

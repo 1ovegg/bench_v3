@@ -121,19 +121,19 @@ class SpeakerTests(unittest.TestCase):
 
 
 class AcousticTests(unittest.TestCase):
-    def test_judge_evidence_preserves_frame_cadence_and_skips_unavailable_local_rate(self):
+    def test_judge_evidence_compresses_frame_tracks_and_skips_unavailable_local_rate(self):
         tracks = {'pitch_hz': {'first_center_s': .02, 'hop_s': .01, 'values': [210.0] * 196},
                   'rms_dbfs': {'first_center_s': .0125, 'hop_s': .01, 'values': [-24.0] * 198}}
         evidence = prosody_evidence(tracks, .2, 1.4, {'pauses_s': [[.72, .96]]})
         frame = evidence['frame_tracks']['rms_dbfs']
         self.assertEqual(frame['analysis_window_s'], .025)
-        self.assertEqual(frame['hop_s'], .01)
-        self.assertGreater(len(frame['values']), 48)
+        self.assertEqual(frame['hop_s'], .05)
+        self.assertEqual(len(frame['values']), 24)
         self.assertGreaterEqual(frame['first_center_s'] - frame['analysis_window_s'] / 2, .2 - 1e-9)
         self.assertEqual(evidence['frame_tracks']['pitch_hz']['analysis_window_s'], .04)
         local = evidence['local_acoustics']
         self.assertEqual([window['start_s'] for window in local['windows']], [.2, .45, .7, .95])
-        self.assertIsNone(local['windows'][0]['aligned_syllables_per_s'])
+        self.assertNotIn('aligned_syllables_per_s', local['windows'][0])
         self.assertEqual(local['pause_intervals'][0]['duration_s'], .24)
 
     def test_boundary_measures_pause_even_when_asr_intervals_touch(self):

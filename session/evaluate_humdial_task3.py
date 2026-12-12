@@ -62,7 +62,7 @@ def read_pcm16(path, sample_rate):
     return samples
 
 
-def local_whisper(model_dir, timestamps=False):
+def local_whisper(model_dir, timestamps=False, *, batch_size=None, pad_s=0):
     os.environ['HF_HUB_OFFLINE'] = '1'
     os.environ['TRANSFORMERS_OFFLINE'] = '1'
     import torch
@@ -84,11 +84,14 @@ def local_whisper(model_dir, timestamps=False):
 
     def transcribe(paths, language):
         samples = [read_pcm16(path, 16000) for path in paths]
+        if pad_s:
+            import numpy as np
+            samples = [np.pad(sample, round(16000 * pad_s)) for sample in samples]
         parameters = {'return_timestamps': timestamps,
                       'generate_kwargs': {'language': language, 'task': 'transcribe'}}
-        batch_size = 1 if timestamps else min(len(samples), 4)
+        size = min(len(samples), batch_size or (1 if timestamps else 4))
         try:
-            guesses = recognize(samples, batch_size=batch_size, **parameters)
+            guesses = recognize(samples, batch_size=size, **parameters)
         except torch.cuda.OutOfMemoryError:
             torch.cuda.empty_cache()
             guesses = recognize(samples, batch_size=1, **parameters)
@@ -99,9 +102,10 @@ def local_whisper(model_dir, timestamps=False):
             if timestamps:
                 field = 'words' if timestamps == 'word' else 'segments'
                 text_field = 'word' if field == 'words' else 'text'
-                row[field] = [{text_field: chunk['text'], 'start': start, 'end': end}
+                row[field] = [{text_field: chunk['text'], 'start': max(0, start - pad_s) if pad_s else start,
+                               'end': max(0, end - pad_s) if pad_s and end is not None else end}
                               for chunk in result.get('chunks', []) for start, end in [chunk['timestamp']]
-                              if start is not None and end is not None]
+                              if start is not None and (end is not None or pad_s)]
             results.append(row)
         return results
 

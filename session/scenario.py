@@ -22,7 +22,7 @@ def validate_scenario(scene, clip_ids):
     for turn in turns:
         if turn['user_clip_id'] not in clip_ids:
             raise ValueError(f'场景话轮引用了未知录音：{turn["turn_id"]}')
-        for field in ('user_text', 'user_emotion', 'expected_intent', 'allowed_variation'):
+        for field in ('user_text', 'expected_intent', 'allowed_variation'):
             if turn.get(field) in (None, '', []):
                 raise ValueError(f'场景话轮 {turn["turn_id"]} 缺少 {field}')
         intensity = turn.get('expected_intensity')

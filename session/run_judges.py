@@ -59,7 +59,7 @@ observations.audio_description 写当前原始 WAV 中实际听到的语气、�
 audio_expression 评声音是否让本轮允许的情感可辨，表达强度是否合适。试听语调、重音、语速、力度或停顿等听得见的线索，结合 expected_intent、expected_intensity 和 allowed_variation。5 分为声音表达清楚且强度合宜，4 分为基本到位但有轻微偏差，3 分为部分可辨或强度有明显偏差，2 分为多数片段表达不足或明显过度，1 分为听到的表达严重偏离允许范围。平静或克制的表达符合要求时可给高分。heard_intensity 描述强弱，audio_expression 判断表现质量。声学摘要用于印证听感，具体数值须来自输入。
 另在 reasons 中分别为三个 scores 键提供理由。audio_expression 写听到的声音线索、可回听位置及其对分数的影响，至少一条支持它的 evidence 带 source="audio"，引用当前回复的 ref_id、start_s、end_s，并用 observation 描述实际听到的现象。text_audio_match 比较引用的回复原文与实际语气。scene_fit 结合当前用户状态或相关历史，解释当前表达是否适切。reason 简洁概括三项判断。'''
 
-EMOTION_USER_CONTEXT_GUIDANCE = '''turn.user_text 是当前用户发言，history 按顺序记录此前每轮的 user_text 和 reply_text。评 scene_fit 时，先读当前用户发言，再结合会影响判断的历史用户发言，解释对方为什么需要此时这样的回应。名义上的用户情绪和预期情感只作背景。
+EMOTION_USER_CONTEXT_GUIDANCE = '''turn.user_text 是当前用户发言，history 按顺序记录此前每轮的 user_text 和 reply_text。评 scene_fit 时，根据用户原话、可用的用户音频和相关历史判断用户的处境和感受，再解释当前回应是否合宜。线索不明确时保留不确定性。
 observations.user_context_evidence 为非空数组，每项含 turn_id 和 quote。quote 从对应轮次的 user_text 逐字摘录一处相关原文。有相关历史时可以补充历史用户原话。reasons.scene_fit 解释这些用户发言如何支持判断。音频 evidence 仍引用当前模型回复。'''
 
 EMOTION_TURN_OUTPUT_FORMAT = '''有充分证据时，严格按以下字段结构填写，替换分数、示例值和所有占位内容。
@@ -157,8 +157,20 @@ def request_body(job, root, dependencies, model):
         if emotion_version == EMOTION_TURN_EVIDENCE_VERSION:
             system += '\n\n' + EMOTION_USER_CONTEXT_GUIDANCE + '\n\n' + EMOTION_TURN_OUTPUT_FORMAT
             context['observations']['user_context_evidence'] = '用于判断语境的用户原话，数组元素包含 turn_id 和 quote'
-    audio = job['audio']
-    text = json.dumps(context, ensure_ascii=False)
+    return completion_body(system, context, job['audio'], root, model)
+
+
+def without_user_emotion_labels(value):
+    if isinstance(value, dict):
+        return {key: without_user_emotion_labels(item) for key, item in value.items()
+                if key != 'user_emotion'}
+    if isinstance(value, list):
+        return [without_user_emotion_labels(item) for item in value]
+    return value
+
+
+def completion_body(system, context, audio, root, model):
+    text = json.dumps(without_user_emotion_labels(context), ensure_ascii=False)
     if audio:
         content = [{'type': 'text', 'text': text}]
         for ref in audio:
@@ -228,7 +240,9 @@ class Backend:
         return cls(root.rstrip('/') + '/chat/completions', model, key)
 
     def request(self, job, root, dependencies, timeout, retries=3):
-        body = request_body(job, root, dependencies, self.model)
+        return self.request_payload(request_body(job, root, dependencies, self.model), timeout, retries)
+
+    def request_payload(self, body, timeout, retries):
         payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
         headers = {'Authorization': 'Bearer ' + self.key, 'Content-Type': 'application/json'}
         retryable_http = {429, 500, 502, 503, 504}

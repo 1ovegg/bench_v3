@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>韵律回听</title>
+<style>
+  body { margin: 0; background: #eef2f5; color: #152b3b; font: 17px/1.55 system-ui, sans-serif; }
+  main { max-width: 720px; margin: 36px auto; padding: 0 18px; }
+  section { background: #fff; border: 1px solid #ccd7df; padding: 20px; border-radius: 12px; }
+  label { display: block; margin: 12px 0; }
+  button, input, select, textarea { font: inherit; }
+  select, textarea { max-width: 100%; }
+  audio, textarea { width: 100%; }
+  button { padding: 7px 14px; cursor: pointer; }
+  progress { width: 100%; accent-color: #195977; }
+  #status { color: #99361b; }
+</style>
+<main>
+  <h1>韵律回听</h1>
+  <p>戴耳机，在安静环境保持同一音量。听停顿、语速、重音、句末语调和机械感。按声音表现判断，允许自然的表达差异。</p>
+  <progress id="progress" value="0"></progress>
+  <p id="position"></p>
+  <section id="item"></section>
+  <p id="status" role="status"></p>
+  <button id="previous">上一条</button>
+  <button id="next">下一条</button>
+  <button id="export" disabled>下载评审结果</button>
+</main>
+<script id="data" type="application/json">__BLIND_DATA__</script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const form = document.getElementById('item');
+const status = document.getElementById('status');
+const storageKey = `prosody:${data.study}:${data.reviewer}`;
+let answers = {};
+try { answers = JSON.parse(localStorage.getItem(storageKey) || '{}') || {}; } catch {}
+let index = data.items.findIndex(item => !(item.id in answers));
+if (index < 0) index = 0;
+
+function audio(id, label) {
+  return `<label>${label}<audio controls preload="none" src="${data.audio[id].src}"></audio></label>`;
+}
+
+function display() {
+  const item = data.items[index];
+  const single = item.kind === 'single';
+  const saved = answers[item.id] || {};
+  const progress = document.getElementById('progress');
+  progress.max = data.items.length;
+  progress.value = Object.keys(answers).length;
+  document.getElementById('position').textContent = `${data.reviewer} · ${index + 1} / ${data.items.length} · ${single ? '单条诊断' : '两条比较'}`;
+  form.innerHTML = single ? `${audio(item.clip, '回复录音')}
+    <label>整体韵律 <select id="decision"><option value="">请选择</option>
+      <option value="5">5 · 有具体听觉亮点，明显改善表达</option><option value="4">4 · 自然、合适</option>
+      <option value="3">3 · 明确的局部问题</option><option value="2">2 · 明显或反复打断听感</option>
+      <option value="1">1 · 严重影响表达</option><option value="uncertain">无法判断</option></select></label>
+    <label>最主要的问题 <select id="issue"><option value="">请选择</option><option value="none">未听到问题</option>
+      <option value="pause">句内停顿</option><option value="pace">局部语速或节奏</option><option value="ending">句末语调</option>
+      <option value="stress">重音</option><option value="mechanical">机械感</option><option value="other">其他</option>
+      <option value="uncertain">无法判断</option></select></label>
+    <label>出现位置（秒） <input id="time" type="number" min="0" max="${data.audio[item.clip].duration}" step="any" inputmode="decimal"> <button type="button" id="copy-time">填入播放位置</button></label>`
+    : `${audio(item.a, 'A')}${audio(item.b, 'B')}
+    <label>哪条韵律听起来更自然、贴合表达？ <select id="decision"><option value="">请选择</option>
+      <option value="A">A 更好</option><option value="B">B 更好</option><option value="tie">相当</option>
+      <option value="uncertain">无法判断</option></select></label>`;
+  form.insertAdjacentHTML('beforeend', '<label>一句理由 <textarea id="reason" rows="2" placeholder="听到了什么，对理解或听感有什么影响"></textarea></label>');
+  for (const key of ['decision', 'issue', 'time', 'reason']) {
+    const input = document.getElementById(key);
+    if (input && saved[key] != null) input.value = saved[key];
+  }
+  if (single) document.getElementById('copy-time').onclick = () => {
+    document.getElementById('time').value = form.querySelector('audio').currentTime.toFixed(2);
+  };
+  document.getElementById('previous').disabled = index === 0;
+  document.getElementById('next').textContent = index === data.items.length - 1 ? '保存本条' : '下一条';
+  document.getElementById('export').disabled = Object.keys(answers).length !== data.items.length;
+}
+
+function saveAnswer() {
+  const item = data.items[index];
+  const decision = document.getElementById('decision').value;
+  const reason = document.getElementById('reason').value.trim();
+  if (!decision || !reason) { status.textContent = '请填写判断和理由。'; return false; }
+  const answer = {decision, reason};
+  if (item.kind === 'single') {
+    const issue = document.getElementById('issue').value;
+    const time = document.getElementById('time');
+    if (!issue || (issue !== 'none' && issue !== 'uncertain' && (time.value === '' || !time.validity.valid))) {
+      status.textContent = '请选择最主要的问题。听到问题时，请填写录音范围内的秒数。'; return false;
+    }
+    Object.assign(answer, {issue, time: time.value === '' || !time.validity.valid ? null : Number(time.value)});
+  }
+  answers[item.id] = answer;
+  try { localStorage.setItem(storageKey, JSON.stringify(answers)); } catch {}
+  status.textContent = '';
+  return true;
+}
+
+document.getElementById('previous').onclick = () => { index--; status.textContent = ''; display(); };
+document.getElementById('next').onclick = () => {
+  if (!saveAnswer()) return;
+  if (index + 1 < data.items.length) index++;
+  display();
+  if (Object.keys(answers).length === data.items.length) status.textContent = '已完成，可以下载结果。';
+};
+document.getElementById('export').onclick = () => {
+  if (!saveAnswer()) return;
+  const result = new Blob([JSON.stringify({study: data.study, reviewer: data.reviewer, answers}, null, 2)], {type:'application/json'});
+  const url = URL.createObjectURL(result);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `prosody_review_${data.reviewer}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+};
+display();
+</script>
+</html>

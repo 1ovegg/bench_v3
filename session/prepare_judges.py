@@ -259,7 +259,7 @@ def scenario_tasks(scenario, mapping, manifest, acoustics, paths, reference=None
         turn_id, reply_id = scene_turn['turn_id'], association['reply_id']
         reply = replies.get(reply_id)
         selected_text = reply_text(reply) if reply else ''
-        turn = {key: scene_turn[key] for key in ('turn_id', 'user_clip_id', 'user_text', 'user_emotion',
+        turn = {key: scene_turn[key] for key in ('turn_id', 'user_clip_id', 'user_text',
                                                'expected_intent', 'expected_intensity', 'allowed_variation')}
         turn.update(reply_id=reply_id, reply_text=selected_text,
                     acoustic_features=acoustics[reply_id].get('turn') if reply else None)

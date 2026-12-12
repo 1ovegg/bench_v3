@@ -186,7 +186,7 @@ python -m pip install --target .\_eval_deps numpy praat-parselmouth==0.4.6
 
 运行 `-PrepareJudges` 后，生成 `judge_inputs.json`。韵律按句准备，句间衔接按连续原音频窗口准备，保留两句之间的原始停顿。输入包括邻句文本、声学证据和可定位的轨迹。缺少分句、句界重叠和回复完整性问题均有对应状态。
 
-句内韵律的 `frame_tracks` 随请求提交逐帧 F0 和 RMS。RMS 使用 25 ms 分析窗和 10 ms 帧移，F0 使用 Praat 原始自相关，75 Hz 基频下限对应约 40 ms 有效窗，每 10 ms 取一点。每条轨迹记录首帧中心和帧移，第 i 个值对应 `first_center_s + i × hop_s`。同时提交 `local_acoustics`，包含 500 ms 窗、250 ms 步长的局部摘要、逐段停顿和末尾 350 ms 的 F0 起点、峰值和终点。局部音节率只在有音节对齐时计算。保留的 `contours` 字段供旧格式读取，正式对比和人工校准按韵律证据版本区分原抽样轨迹和新版输入。
+句内韵律的 `frame_tracks` 随请求提交 F0 和 RMS。RMS 使用 25 ms 分析窗和 10 ms 帧移，F0 使用 Praat 原始自相关，75 Hz 基频下限对应约 40 ms 有效窗，每 10 ms 取一点。提交时每五帧取中位数，常规输出帧移为 50 ms。每条轨迹记录首帧中心和帧移，第 i 个值对应 `first_center_s + i × hop_s`。同时提交 `local_acoustics`，包含 500 ms 窗、250 ms 步长的局部摘要、逐段停顿和末尾 350 ms 的 F0 起点、峰值和终点。局部音节率只在有音节对齐时计算。保留的 `contours` 字段供旧格式读取，正式对比和人工校准按韵律证据版本区分原抽样轨迹和新版输入。
 
 ```powershell
 .\run.ps1 -PrepareJudges (Join-Path $run 'evaluation_input.json') -JudgeArguments @('--diagnostic')
@@ -227,6 +227,40 @@ $output = Join-Path $run 'judge_run_01'
 根据 `turn-map.example.json` 填入真实 `episode_id`，试听确认每条映射，核验后设置 `verified: true`。缺少可信回复的轮次用 `reply_id: null` 记录。存在未映射的完整回复时，整场评审保留待核状态。联合评审须使用采集时登记的同一份场景。每轮评情感场景符合度、音频情感表现、文本音频匹配，以及角色声音符合度、声音风格和情境适应性。完成逐轮判断后，完整 Episode 评情感连贯性和声音风格稳定性，另外对完整对话统一运行一次语义角色文本评审。
 
 角色评审使用三份专用 Prompt。逐轮声音角色评审接收声音角色档案、当前回复 WAV、当前轮和历史文本以及声学摘要，分别报告 `voice_fit`、`voice_style` 和 `context_adaptation`。跨轮声音评审按顺序接收整段回复 WAV 和逐轮结果，给一次 `voice_stability`，并定位明显漂移的轮次。语义角色评审接收角色档案及完整的用户与模型对话文本，给一次 `persona_adherence`，证据引用具体轮次的模型原话。预设音色用作背景，评分依据角色档案中实际可观察到的语言和声音表达。
+
+### HumDial Task 3 分组评审
+
+仓库内附 [HumDial Task 3 筛选版](../datasets/humdial_eibench_task3_screened_v1/README.md)。从仓库根目录使用 Python 3.11 或更高版本安装基础依赖并生成抽样清单。入口默认使用已检出的筛选版，从中英文的三轮和四轮场次各抽取 10 场。
+
+```powershell
+python -m pip install -r session/requirements.txt
+$run = 'session/outputs/humdial_task3_screened_v1_run'
+python session/run_humdial_task3.py --output-dir $run
+```
+
+从抽样清单开始采集时，将 `session/.env.example` 复制为 `session/.env` 并填写相应服务的密钥。视需要运行 `python session/run_humdial_task3.py --output-dir $run --model doubao` 和同一命令的 `--model qwen`。之后用 `evaluate_humdial_turns.py asr-zh` 和 `asr-en` 为回复转录，两者均传 `--root $run`。中文依赖 [FunASR 本地缓存](ASR_USAGE.md)，英文依赖 `evaluate_humdial_task3.py` 中的 `WHISPER` 路径下的 Whisper Large V3 权重，以及 PyTorch、TorchAudio、Transformers、Accelerate、NumPy 和 SciPy。音节或词级对齐还依赖含 MMS_FA 的 TorchAudio、缓存的对齐权重与 pypinyin，声学提取需要 NumPy 和 Parselmouth。若需要 ECAPA 和 UTMOS 指标，分别准备本页说明的基线和缓存，并运行 `evaluate_humdial_turns.py speaker` 与 `naturalness`。历史采集和评审产物保存在各自的运行目录。
+
+将同一个 `$run` 传给分组评审。`prepare` 也会准备缺失的对齐产物。在线 `judge` 需要 `PROSODY_PILOT_API_KEY`。
+
+```powershell
+python session/evaluate_humdial_main.py prepare --root $run
+python session/evaluate_humdial_main.py judge --root $run
+python session/evaluate_humdial_main.py report --root $run
+```
+
+使用 `evaluate_humdial_main.py prepare` 生成 `main_pipeline_grouped_v4` 下的请求清单和报告。准备阶段复用已有的 ASR 对齐与声学产物。`judge` 发起评审请求，`report` 更新汇总。需要重跑失败子项时，为 `judge` 加 `--retry-failed`。同一请求中已保存的有效分数会保留。
+
+每条回复发起三次请求，分别评整体韵律和句间衔接、单轮情感、声音角色符合度和回复内音色。每场发起一次跨轮音频评审，分别评情感连贯性、声音风格稳定性和音色一致性，再单独发起一次语义角色文本评审。跨轮音色会附上从现有 ECAPA 向量计算的有效回复对余弦相似度。单句回复的句间衔接记为不适用。
+
+单轮情感评审根据当轮用户和助手原音、原话及此前对话判断。跨轮评审依据整场对话文本、助手原音及逐轮评审结果。评审请求不传入数据集的用户情绪标签，场景可省略该字段。新版评分独立写入 v4 目录，v3 评分保留供对照。
+
+韵律按整条回复检查句内停顿、局部语速、句末语调、重音和机械感。模型给出各项通过、发现问题或证据不足，并为每个问题附回听区间和听感影响。程序从 5 起计，轻微问题扣 1 分，明确问题扣 2 分，最低 1 分。一组重叠的问题区间取其中最重的扣分。五项全部通过且有对应词句、时间区间和具体作用的亮点才给 5 分，正常流畅给 4 分。
+
+句间衔接先听完整回复，再逐个句界评前句收束、实际停顿及后句起声，结合句尾和句首局部语速、语调、力度和语义关系。每处单独给出 1–5 分、理由、回听区间和问题类型。无法判断的句界保留理由，分数留空。程序校验每个句界恰好出现一次，按有效句界计算回复均分，并记录最差分、最差句界 ID 和评分覆盖率。逐处结果保存在场次的 `judgments/report.json`。
+
+其他指标返回等级、理由和可回听区间或原话，由程序将等级映射为 1–5 分。表现良好为 4 分，5 分要求可回听或可引用的亮点及其具体作用。1–3 分对应严重妨碍、明显打断或反复影响、可定位的局部问题。证据不足时留空。报告包含评分协议、请求数和各项分布。
+
+情感场景匹配和语义角色评审从当前请求列出的原话 ID 取证，程序还原引用。回复内音色评审选择一对已计算相似度的窗口 ID，程序补齐回听时间。旧格式的证据可按原话或窗口的时间边界唯一对应时也能使用。每次新请求在尝试记录中保存证据格式版本。
 
 ## 从一次采集生成完整的分项报告
 

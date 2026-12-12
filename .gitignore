@@ -29,7 +29,9 @@ node_modules/
 /session/data/
 /session/outputs/
 /session/audio_inspection.json
-/datasets/
+/datasets/*
+!/datasets/humdial_eibench_task3_screened_v1/
+!/datasets/humdial_eibench_task3_screened_v1/no_concat/*/task3/*.wav
 
 # Keep dataset recipes, scripts, and documentation in Git
 /dataset_v1/*

@@ -17,6 +17,7 @@ from websockets.asyncio.client import connect
 
 
 DATASET = driver.ROOT.parent / 'datasets' / 'humdial_eibench_task3' / 'no_concat'
+SCREENED_DATASET = DATASET.parent.with_name('humdial_eibench_task3_screened_v1') / 'no_concat'
 OUTPUT = driver.ROOT / 'outputs' / 'humdial_task3_20261203'
 SEED = 20261203
 ROLE = ('You are a warm, attentive voice assistant. Understand what the user says and respond naturally in the '
@@ -35,12 +36,13 @@ def sample(dataset, output):
         index = lang_root / 'task3.jsonl'
         sources[language] = {'path': str(index), 'sha256': digest(index)}
         rows = [json.loads(line) for line in index.read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+        inputs = [(row, row['turns'] if row.get('terminal_question_removed') else row['turns'][:-1]) for row in rows]
         for retained in (3, 4):
-            candidates = sorted((row for row in rows if len(row['turns']) == retained + 1),
-                                key=lambda row: row['dialogue_id'])
-            for row in rng.sample(candidates, 10):
+            candidates = sorted((item for item in inputs if len(item[1]) == retained),
+                                key=lambda item: item[0]['dialogue_id'])
+            for row, user_turns in rng.sample(candidates, 10):
                 turns = []
-                for turn in row['turns'][:-1]:
+                for turn in user_turns:
                     path = (lang_root / turn['split_audio_file']).resolve(strict=True)
                     if not path.is_relative_to(lang_root):
                         raise ValueError(f'Unexpected audio path for {row["dialogue_id"]}')
@@ -48,11 +50,13 @@ def sample(dataset, output):
                                   'text': turn['text'], 'emotion': turn['emotion'],
                                   'duration_s': turn['segment_duration']})
                 emotional = [turn['turn_id'] for turn in turns if turn['emotion'] not in (None, '', 'neutral')]
-                removed = row['turns'][-1]
-                chosen.append({'dialogue_id': row['dialogue_id'], 'language': language,
-                               'turn_count': retained, 'target_turn_id': emotional[1], 'turns': turns,
-                               'excluded_turn': {'turn_id': removed['turn_id'], 'text': removed['text'],
-                                                 'file': removed['split_audio_file']}})
+                item = {'dialogue_id': row['dialogue_id'], 'language': language,
+                        'turn_count': retained, 'target_turn_id': emotional[1], 'turns': turns}
+                if not row.get('terminal_question_removed'):
+                    removed = row['turns'][-1]
+                    item['excluded_turn'] = {'turn_id': removed['turn_id'], 'text': removed['text'],
+                                             'file': removed['split_audio_file']}
+                chosen.append(item)
     output.mkdir(parents=True, exist_ok=True)
     write_new_json(output / 'sample_manifest.json', {'seed': SEED, 'sources': sources, 'instructions': ROLE,
                    'models': MODELS, 'target_policy': 'second_non_neutral_user_turn', 'samples': chosen})
@@ -256,7 +260,7 @@ async def capture(model, output, workers, attempts):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--dataset', type=Path, default=DATASET)
+    parser.add_argument('--dataset', type=Path, default=SCREENED_DATASET if SCREENED_DATASET.is_dir() else DATASET)
     parser.add_argument('--output-dir', type=Path, default=OUTPUT)
     parser.add_argument('--model', choices=MODELS)
     parser.add_argument('--workers', type=int, default=5)

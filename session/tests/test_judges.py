@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from driver import session_request
 from evaluation_common import write_new_json
 from export_replies import RATE, load, write_wav
-from prepare_judges import digest, prepare
+from prepare_judges import digest, prepare, scenario_tasks
 from run_judges import Backend, request_body, run_batch, select_jobs, summarize, transcript_quote, validate_result
 from scenario import bind_scenario
 
@@ -76,6 +76,31 @@ def example_result(kind, rubric, ref, *, start=None, end=None, quote=None, user_
 
 
 class JudgesTests(unittest.TestCase):
+    def test_emotion_labels_are_optional_and_omitted_from_judge_requests(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            _, paths = fixture(root)
+            manifest, features, scene, mapping = map(load, (paths[0], paths[1], paths[4], paths[5]))
+            for turn in scene['turns']:
+                turn.pop('user_emotion', None)
+            acoustics = {row['reply_id']: row for row in features['replies']}
+            audio_paths = {row['reply_id']: row['audio'] for row in manifest['replies']}
+            jobs = scenario_tasks(scene, mapping, manifest, acoustics, audio_paths)
+            turn_job = next(job for job in jobs if job['task_id'] == 'emotion_turn/T2')
+            episode_job = next(job for job in jobs if job['task'] == 'emotion_episode')
+            for job in (turn_job, episode_job):
+                self.assertNotIn('user_emotion', json.dumps(job['context']))
+
+            turn_job['context']['turn']['user_emotion'] = 'metadata-only'
+            turn_job['context']['history'][0]['user_emotion'] = 'metadata-only'
+            episode_job['context']['turns'][0]['user_emotion'] = 'metadata-only'
+            for job in (turn_job, episode_job):
+                message = request_body(job, root, [], 'fixture')['messages'][1]['content']
+                context = json.loads(message[0]['text'])['context']
+                self.assertNotIn('user_emotion', json.dumps(context))
+                self.assertIn('user_text', json.dumps(context))
+                self.assertTrue(any(part['type'] == 'input_audio' for part in message))
+
     def test_prosody_request_omits_duplicated_syllable_timings(self):
         syllable = {'text': '说', 'start_s': .1, 'end_s': .3}
         acoustic_row = {**syllable, 'f0_hz': 120, 'rms_dbfs': -18}

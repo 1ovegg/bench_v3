@@ -4,6 +4,13 @@
 
 ---
 
+## 2026-12-12
+
+- 加入 [HumDial Task 3 筛选版](datasets/humdial_eibench_task3_screened_v1/README.md)及其逐条转录和筛选脚本。评测输入包含 284 场、848 条正文 WAV，已移除末轮提问。抽样入口优先读取筛选版。
+- 主线采用 [v4 分组评审](session/README.md#humdial-task-3-分组评审)，包括整体韵律与逐句界评分、单轮情感和声音角色、跨轮一致性以及整场文本角色评估。同步更新 50 ms 韵律输入的回归断言。
+
+---
+
 ## 2026-12-04
 
 ### HumDial Task 3 主线评测
